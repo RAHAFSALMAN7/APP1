@@ -1,0 +1,732 @@
+================================================================================
+  FIELDTRACK — COMPLETE CODE & ARCHITECTURE GUIDE
+  For learning what was built, how it works, and why
+================================================================================
+
+Version: MVP (10 phases complete)
+Project folder: fieldtrakerMVP
+App name in code: fieldtrack
+
+TABLE OF CONTENTS
+-----------------
+  1.  What is FieldTrack?
+  2.  Big picture — how the system works
+  3.  Technology stack (WHAT and WHY)
+  4.  The 10 development phases
+  5.  Folder structure explained
+  6.  Database (PostgreSQL + Prisma)
+  7.  Environment variables (.env)
+  8.  Core backend libraries (src/lib/)
+  9.  API routes (src/app/api/)
+  10. Frontend pages (src/app/)
+  11. React components (src/components/)
+  12. Security model
+  13. User flows (step by step)
+  14. Maps and geofencing
+  15. Scripts and npm commands
+  16. Other documentation files
+  17. Common problems and fixes
+  18. How to learn and extend the code
+
+
+================================================================================
+1. WHAT IS FIELDTRACK?
+================================================================================
+
+FieldTrack is a web application for FMCG / food & beverage companies that have
+sales reps working in the field (markets, shops, streets).
+
+PROBLEM IT SOLVES:
+  - Reps waste time going to the office just to sign attendance
+  - Managers cannot see where their team is in real time
+  - Territory boundaries are hard to enforce manually
+  - Attendance data is scattered in paper or Excel
+
+SOLUTION:
+  - Each employee gets an NFC card with a secure URL
+  - They tap the card on their phone → browser opens → GPS is captured
+  - Server checks if they are INSIDE their assigned territory polygon
+  - Check-in is APPROVED or REJECTED in under 10 seconds
+  - Managers use a dashboard: live map, heat map, alerts, exports
+
+NO mobile app install required — only the phone browser and NFC.
+
+
+================================================================================
+2. BIG PICTURE — HOW THE SYSTEM WORKS
+================================================================================
+
+  [NFC CARD]  →  tap  →  [PHONE BROWSER /tap?t=TOKEN]
+                              |
+                              | GPS lat, lng, accuracy
+                              v
+                    [Next.js API on server]
+                              |
+              +---------------+---------------+
+              |               |               |
+        Validate NFC    Geofence check    Fraud checks
+        token (HMAC)    (point in polygon) (GPS quality)
+              |               |               |
+              v               v               v
+                    [PostgreSQL database]
+                              |
+              +---------------+---------------+
+              |                               |
+    [Manager Dashboard]              [Admin Panel]
+    login + JWT cookie               employees, territories, NFC
+
+
+THREE TYPES OF USERS:
+  1. Employee — no login; identity comes from NFC token in URL
+  2. Manager — email/password; sees dashboard for their company
+  3. Admin — email/password; dashboard + /admin to configure system
+
+
+================================================================================
+3. TECHNOLOGY STACK (WHAT AND WHY)
+================================================================================
+
+| Technology              | Role                          | Why we chose it        |
+|-------------------------|-------------------------------|------------------------|
+| Next.js 14              | Frontend + backend in one repo| Fast dev, TypeScript,  |
+|                         |                               | file-based routing     |
+| TypeScript              | Type-safe code                | Fewer runtime bugs     |
+| PostgreSQL              | Database                      | Reliable, relational   |
+| Prisma                  | ORM (talk to DB)              | Schema + migrations    |
+| Tailwind CSS            | Styling                       | Quick, consistent UI   |
+| Leaflet + OpenStreetMap | Maps                          | Free, no API billing   |
+| JWT + httpOnly cookies  | Manager sessions              | Secure, stateless auth |
+| HMAC-SHA256             | NFC token signing             | Tamper-proof URLs      |
+| bcrypt                  | Password hashing              | Industry standard      |
+| json2csv + ExcelJS      | Export reports                | Payroll / compliance   |
+| Docker Compose          | Local PostgreSQL              | Easy dev database      |
+| Vercel + Railway        | Production hosting (docs)     | Low cost deploy        |
+
+NEXT.JS APP ROUTER:
+  - Files in src/app/ become URLs automatically
+  - page.tsx = UI for that URL
+  - route.ts in api/ = REST API endpoint
+  - layout.tsx = wrapper shared by child pages
+  - error.tsx = shows when something breaks (we added this late)
+
+
+================================================================================
+4. THE 10 DEVELOPMENT PHASES
+================================================================================
+
+We built the project in 10 phases so each part could be tested before adding
+the next. This is what each phase added:
+
+PHASE 1 — Foundation
+  - Next.js project, Tailwind, TypeScript
+  - Full database schema in prisma/schema.prisma
+  - prisma/seed.ts demo data
+  - docker-compose.yml for PostgreSQL
+  - GET /api/health
+
+PHASE 2 — Core libraries (no UI yet)
+  - Geofence math (point inside polygon)
+  - NFC HMAC token generate/verify
+  - Fraud check helpers
+  - GET /api/v1/nfc/validate/:token
+
+PHASE 3 — NFC tap attendance
+  - /tap page with GPS
+  - POST check-in, check-out, auto /tap
+  - Green/red result screens
+
+PHASE 4 — Manager authentication
+  - /login page
+  - JWT in httpOnly cookie
+  - middleware.ts protects /dashboard and /admin
+  - Dashboard shell with navigation
+
+PHASE 5 — Live dashboard
+  - Summary cards (checked in, outside, not started)
+  - Live map with colored pins + territory polygons
+  - Polls every 30 seconds
+
+PHASE 6 — Heat map + location pings
+  - POST /api/v1/attendance/ping every 10 min while checked in
+  - Heat map page with date filters
+  - PingTracker on tap page after check-in
+
+PHASE 7 — Alerts
+  - Auto-create alerts on violations
+  - /dashboard/alerts with acknowledge button
+  - Open alerts banner on dashboard home
+
+PHASE 8 — Attendance history & export
+  - Filterable table
+  - CSV and Excel download
+
+PHASE 9 — Admin panel
+  - /admin/employees — create, assign territory, activate
+  - /admin/territories — draw polygon on map
+  - /admin/nfc — issue URL, copy, deactivate
+
+PHASE 10 — Polish & production readiness
+  - Stricter fraud (impossible speed rejection)
+  - Security headers in next.config.mjs
+  - DEPLOYMENT.md, TESTING.md
+  - load-test and validate-env scripts
+  - error.tsx, global-error.tsx, not-found.tsx
+
+
+================================================================================
+5. FOLDER STRUCTURE EXPLAINED
+================================================================================
+
+fieldtrakerMVP/
+├── prisma/
+│   ├── schema.prisma      ← Database tables defined here
+│   └── seed.ts            ← Demo data (company, users, employee, NFC URL)
+├── src/
+│   ├── app/               ← Pages and API routes (Next.js App Router)
+│   │   ├── layout.tsx     ← Root HTML wrapper, loads globals.css
+│   │   ├── page.tsx       ← Home page (/)
+│   │   ├── login/         ← Manager login
+│   │   ├── tap/           ← Employee NFC landing page
+│   │   ├── dashboard/     ← Manager views (protected)
+│   │   ├── admin/         ← Admin only (protected)
+│   │   └── api/           ← Backend REST endpoints
+│   ├── components/        ← Reusable React UI pieces
+│   ├── lib/               ← Business logic (server-side brain)
+│   ├── types/             ← TypeScript type definitions
+│   └── middleware.ts      ← Runs before pages; checks login cookie
+├── scripts/               ← Helper scripts (tests, load test, env check)
+├── public/                ← Static files (if any)
+├── .env                   ← Secrets (NOT in git) — your local config
+├── .env.example           ← Template for .env
+├── docker-compose.yml     ← Starts PostgreSQL locally
+├── package.json           ← Dependencies and npm scripts
+├── PHASES.md              ← Phase checklist
+├── README.md              ← Quick start
+├── DEPLOYMENT.md          ← How to deploy to production
+├── TESTING.md             ← Manual test checklist
+└── FIELDTRACK_COMPLETE_GUIDE.txt  ← This file
+
+
+================================================================================
+6. DATABASE (POSTGRESQL + PRISMA)
+================================================================================
+
+WHY PRISMA?
+  - You define tables in schema.prisma
+  - Prisma generates TypeScript types and a client (db.employee.findMany...)
+  - No raw SQL needed for most operations
+
+MULTI-TENANT DESIGN:
+  - Everything belongs to a company_id
+  - Managers only see their company's data
+
+TABLES:
+
+companies
+  - One row per client organization (e.g. "Demo FMCG Company")
+
+branches
+  - Optional offices under a company (e.g. "Riyadh Central")
+
+users
+  - Managers and admins who log into the dashboard
+  - password_hash = bcrypt hash (never store plain passwords)
+  - role = admin | manager | viewer
+
+territories
+  - Named sales zones
+  - polygon_geojson = JSON describing the boundary on a map
+    Format: GeoJSON Polygon, coordinates are [longitude, latitude]
+
+employees
+  - Field sales reps (they use NFC, not login)
+  - territory_id = which geofence applies to them
+  - is_active = can be deactivated
+
+nfc_tokens
+  - One or more secure tokens per employee
+  - token = full HMAC string stored in DB
+  - is_active = deactivate lost cards without deleting history
+
+attendance
+  - Every check-in and check-out attempt (approved AND rejected)
+  - type = check_in | check_out
+  - status = approved | rejected
+  - reject_reason = why it failed (if rejected)
+  - latitude, longitude, accuracy_meters, device_info
+
+location_pings
+  - GPS points every ~10 minutes while checked in
+  - Used for heat map (where reps spend time)
+  - is_inside_territory = true/false at ping time
+
+alerts
+  - Manager notifications: outside territory, duplicate check-in, etc.
+  - is_acknowledged = manager marked as handled
+
+HOW TO APPLY SCHEMA:
+  npm run db:push     ← sync schema to database
+  npm run db:seed     ← insert demo data
+
+
+================================================================================
+7. ENVIRONMENT VARIABLES (.env)
+================================================================================
+
+File: .env (create from .env.example — never commit real secrets to Git)
+
+DATABASE_URL
+  - PostgreSQL connection string
+  - Example: postgresql://postgres:postgres@localhost:5432/fieldtrack
+
+NFC_SECRET_KEY
+  - Secret used to sign NFC tokens (min 32 characters)
+  - If leaked, attacker could forge tokens — rotate and re-issue cards
+
+JWT_SECRET
+  - Secret used to sign manager session tokens
+
+JWT_EXPIRES_IN
+  - How long manager stays logged in (default 8h)
+
+NFC_TOKEN_MAX_AGE_SECONDS / NFC_ENFORCE_TOKEN_AGE
+  - For static NFC cards, keep ENFORCE false (token on card does not expire
+    every 60 seconds). DB is_active controls the card instead.
+
+GPS_MAX_ACCURACY_METERS
+  - Reject if phone reports accuracy worse than this (default 500m)
+
+MAX_SPEED_KMH
+  - Flag/reject if employee "moves" faster than this between points
+
+FRAUD_REJECT_IMPOSSIBLE_SPEED
+  - true = reject attendance on impossible GPS jumps
+  - false = only create alert, still allow
+
+NEXT_PUBLIC_APP_URL
+  - Public URL used in NFC links (http://localhost:3000 in dev)
+
+NEXT_PUBLIC_MAP_TILE_URL
+  - OpenStreetMap tile server for Leaflet maps
+
+
+================================================================================
+8. CORE BACKEND LIBRARIES (src/lib/)
+================================================================================
+
+These files contain the main BUSINESS LOGIC. API routes should stay thin:
+they parse the request, call lib functions, return JSON.
+
+--- db.ts ---
+  - Creates a single PrismaClient instance (singleton)
+  - Import: import { db } from "@/lib/db"
+  - WHY singleton: avoid opening too many DB connections in dev
+
+--- env.ts ---
+  - Reads process.env with validation
+  - Throws clear error if DATABASE_URL or secrets missing
+
+--- geofence.ts ---
+  - isPointInPolygon(point, polygon) — ray-casting algorithm
+  - getDistanceMeters, getSpeedKmh — Haversine formula for GPS distance
+  - parsePolygonGeojson — validates territory JSON from database
+  - WHY ray-casting: no paid map API; works for any polygon shape
+
+--- nfc.ts ---
+  - generateNfcToken(employeeId) — creates HMAC-signed string
+  - verifyNfcToken(token) — checks signature without database
+  - resolveNfcToken(token) — HMAC + DB lookup + employee active check
+  - issueNfcTokenForEmployee — admin creates new card
+  - buildTapUrl(token) — full URL for writing to NFC card
+  - WHY HMAC: URL does not expose plain employee UUID; tampering fails
+
+--- attendance.ts ---
+  - processAttendance() — THE main check-in/out handler
+    Steps:
+      1. Resolve NFC token → get employee + territory
+      2. Decide check_in vs check_out (auto-toggle from last approved record)
+      3. Block duplicate check-in / check-out when invalid
+      4. Run fraud checks
+      5. Run geofence (inside territory?)
+      6. Save row to attendance table (always, even if rejected)
+      7. Create alerts for certain rejections
+  - getLastApprovedAttendance — last approved record for employee
+
+--- fraud.ts ---
+  - detectEmulator(userAgent) — looks for sdk, emulator, mock gps in UA string
+  - isGpsAccuracyTooLow(accuracy) — accuracy > 500m default
+  - checkImpossibleSpeed — moved too fast since last point
+  - runFraudChecks() — combines all; can reject or warn
+
+--- pings.ts ---
+  - processLocationPing() — only while checked in; saves location_pings
+  - Creates alert if outside territory on ping
+  - getHeatmapPoints() — data for heat map layer
+
+--- dashboard.ts ---
+  - getLiveDashboardData() — employee pins + status for map
+  - getDashboardSummary() — counts for home page cards
+  - Status per employee: inside | outside | not_started | checked_out
+
+--- alerts.ts ---
+  - createAlert() — with 30-min dedupe so same alert is not spammed
+  - listAlerts(), acknowledgeAlert(), countUnacknowledgedAlerts()
+
+--- attendance-history.ts ---
+  - getAttendanceHistory() — paginated filters for table
+  - getAttendanceForExport() — all rows for CSV/Excel
+
+--- attendance-export.ts ---
+  - rowsToCsv(), rowsToExcelBuffer() — file generation
+
+--- auth-session.ts ---
+  - authenticateWithPassword — bcrypt compare
+  - signAccessToken via jwt.ts, set httpOnly cookie
+  - getServerSession() — read cookie in Server Components
+  - requireSession(request) — for API routes
+  - requireManager, requireAdmin via admin-guard.ts
+
+--- jwt.ts ---
+  - signAccessToken / verifyAccessToken using jsonwebtoken package
+
+--- auth-constants.ts ---
+  - AUTH_COOKIE_NAME only — safe to import in middleware (Edge runtime)
+  - WHY separate file: middleware cannot import jsonwebtoken (Node only)
+
+--- admin-guard.ts ---
+  - requireAdminSession, requireManagerOrAdmin for API authorization
+
+--- validators.ts ---
+  - parseGpsCoordinates(body) — validates lat/lng from JSON body
+
+--- constants.ts ---
+  - REJECT_REASONS — human-readable strings stored in DB
+
+--- api-handler.ts ---
+  - handleApiError() — converts errors to JSON responses
+
+
+================================================================================
+9. API ROUTES (src/app/api/)
+================================================================================
+
+Public (no login):
+  GET  /api/health
+  POST /api/v1/auth/login
+  POST /api/v1/auth/logout
+  POST /api/v1/auth/refresh
+  GET  /api/v1/nfc/validate/:token
+  POST /api/v1/attendance/tap
+  POST /api/v1/attendance/checkin
+  POST /api/v1/attendance/checkout
+  POST /api/v1/attendance/ping
+
+Manager JWT required (cookie or Authorization: Bearer):
+  GET  /api/v1/auth/me
+  GET  /api/v1/dashboard/summary
+  GET  /api/v1/dashboard/live
+  GET  /api/v1/dashboard/heatmap
+  GET  /api/v1/alerts
+  PATCH /api/v1/alerts/:id/acknowledge
+  GET  /api/v1/attendance/history
+  GET  /api/v1/attendance/export?format=csv|xlsx
+  GET  /api/v1/employees
+
+Admin only:
+  POST   /api/v1/employees
+  PATCH  /api/v1/employees/:id
+  POST   /api/v1/territories
+  GET    /api/v1/territories
+  GET    /api/v1/nfc
+  POST   /api/v1/nfc/issue
+  DELETE /api/v1/nfc/:id
+
+HOW A ROUTE FILE WORKS (example):
+  src/app/api/v1/attendance/tap/route.ts
+  - export async function POST(request) { ... }
+  - Next.js maps this to POST /api/v1/attendance/tap
+  - Calls processAttendance() from lib/attendance.ts
+  - Returns NextResponse.json(...)
+
+
+================================================================================
+10. FRONTEND PAGES (src/app/)
+================================================================================
+
+/  (page.tsx)
+  - Marketing-style home with links to Login and NFC tap demo
+
+/login  (login/page.tsx + LoginForm.tsx)
+  - Email/password form
+  - POST /api/v1/auth/login → sets cookie → redirect to /dashboard
+
+/tap  (tap/page.tsx + TapFlow.tsx)
+  - Reads ?t=TOKEN from URL
+  - navigator.geolocation.getCurrentPosition()
+  - POST /api/v1/attendance/tap
+  - Shows spinner → green approved or red rejected
+  - PingTracker starts 10-minute pings after successful check-in
+
+/dashboard  (dashboard/layout.tsx)
+  - layout checks getServerSession() — redirect to /login if missing
+  - DashboardNav with links
+
+/dashboard        — summary cards + open alerts link
+/dashboard/map    — LiveMapLoader (Leaflet, polls live API)
+/dashboard/heatmap — HeatMapView with date/employee filters
+/dashboard/alerts  — AlertsPanel with acknowledge
+/dashboard/attendance — AttendanceHistoryTable + export buttons
+
+/admin  (admin/layout.tsx)
+  - Only role === admin allowed; others redirected to /dashboard
+
+/admin/employees   — EmployeesAdmin
+/admin/territories — TerritoriesAdmin + TerritoryMapEditor (click map to draw)
+/admin/nfc         — NfcAdmin issue URL + deactivate
+
+error.tsx, global-error.tsx, not-found.tsx
+  - Required by Next.js for proper error handling
+  - Fixes "missing required error components, refreshing..." loop
+
+middleware.ts
+  - Runs on /dashboard/* and /admin/*
+  - If no fieldtrack_token cookie → redirect to /login
+  - Does NOT validate JWT here (only checks cookie exists); full check in layout
+
+
+================================================================================
+11. REACT COMPONENTS (src/components/)
+================================================================================
+
+Client components use "use client" at top because they need:
+  - useState, useEffect, onClick, browser APIs (geolocation, fetch)
+
+TapFlow.tsx       — NFC employee flow
+PingTracker.tsx   — interval GPS pings after check-in
+LoginForm.tsx     — manager login
+LogoutButton.tsx  — clears session cookie
+DashboardNav.tsx  — top navigation for dashboard
+
+map/LiveMap.tsx         — Leaflet map, employee markers, territory polygons
+map/LiveMapLoader.tsx   — dynamic import with ssr:false (Leaflet needs window)
+map/HeatMapView.tsx     — leaflet.heat density layer
+map/HeatMapLoader.tsx   — dynamic import wrapper
+
+AlertsPanel.tsx           — list alerts, filter, acknowledge, 30s refresh
+AttendanceHistoryTable.tsx — filters, table, pagination, export links
+
+admin/EmployeesAdmin.tsx      — CRUD employees
+admin/TerritoriesAdmin.tsx    — draw + save territory
+admin/TerritoryMapEditor.tsx  — click map to add polygon points
+admin/NfcAdmin.tsx            — issue NFC URL, copy, deactivate
+
+WHY dynamic import for maps?
+  Leaflet uses window/document — breaks Server-Side Rendering.
+  dynamic(..., { ssr: false }) loads map only in browser.
+
+
+================================================================================
+12. SECURITY MODEL
+================================================================================
+
+EMPLOYEE (NFC):
+  - Identity = secret token in URL
+  - Token = base64url(employeeId:timestamp:HMAC_signature)
+  - Server verifies HMAC with NFC_SECRET_KEY
+  - Also checks token exists in nfc_tokens table and is_active
+  - Physical presence still required (GPS geofence)
+
+MANAGER:
+  - Email + bcrypt password
+  - JWT stored in httpOnly cookie (JavaScript on page cannot steal it easily)
+  - middleware + layout double-check access
+
+ADMIN:
+  - Same as manager but role === admin for /admin routes and admin APIs
+
+FRAUD LAYER:
+  - Low GPS accuracy, emulator UA, impossible speed
+  - Rejected attempts still logged for audit
+
+HTTP HEADERS (next.config.mjs):
+  - X-Frame-Options, nosniff, Referrer-Policy, Permissions-Policy
+
+WHAT NOT TO DO:
+  - Never commit .env to Git
+  - Never print NFC_SECRET_KEY or JWT_SECRET in client code
+  - NEXT_PUBLIC_* variables ARE visible in browser — only put safe values there
+
+
+================================================================================
+13. USER FLOWS (STEP BY STEP)
+================================================================================
+
+--- EMPLOYEE CHECK-IN ---
+  1. Tap NFC card on phone
+  2. Browser opens https://your-app.com/tap?t=LONG_TOKEN
+  3. Tap page requests GPS permission
+  4. Browser sends token + lat + lng + accuracy to POST /api/v1/attendance/tap
+  5. Server: valid token? → last record was check_out or none? → check_in
+  6. Server: inside polygon? → approved or rejected
+  7. Green or red screen shown
+  8. If approved check-in: PingTracker sends ping every 10 min (page must stay open)
+
+--- EMPLOYEE CHECK-OUT ---
+  Same as check-in; server sees last approved was check_in → records check_out
+
+--- MANAGER MORNING ---
+  1. Open /login, enter credentials
+  2. Dashboard shows how many checked in, outside territory, not started
+  3. Live map shows pins (green inside, red outside, grey not started)
+  4. Alerts panel for violations → acknowledge when handled
+  5. Export attendance CSV for payroll
+
+--- ADMIN SETUP NEW REP ---
+  1. /admin/territories — draw polygon, save
+  2. /admin/employees — create employee, assign territory
+  3. /admin/nfc — generate tap URL, write to NTAG213 card with NFC Tools app
+  4. Give card to employee (employee number printed on card, NOT the URL token)
+
+
+================================================================================
+14. MAPS AND GEOFENCING
+================================================================================
+
+GEOFENCE = virtual boundary on Earth stored as GeoJSON polygon.
+
+GeoJSON rule: coordinates are [longitude, latitude] (X then Y), not lat/lng.
+
+Point-in-polygon (geofence.ts):
+  - Cast a ray from the point; count edge crossings
+  - Odd crossings = inside, even = outside
+  - Used on every attendance tap and ping
+
+LIVE MAP:
+  - OpenStreetMap tiles (free)
+  - CircleMarker per employee, color by status
+  - Polygon overlay for each territory
+
+HEAT MAP:
+  - leaflet.heat plugin
+  - More pings in one area = hotter color (red/yellow)
+  - Answers: "where do reps actually spend time?"
+
+
+================================================================================
+15. SCRIPTS AND NPM COMMANDS
+================================================================================
+
+npm run dev
+  - Clears .next cache, starts dev server with Turbopack
+  - Use this every time you start working
+
+npm run dev:fast
+  - Skip cache clear (faster, use only if stable)
+
+npm run build
+  - Production build — run before deploy
+
+npm run start
+  - Run production build locally
+
+npm run db:up
+  - docker compose up PostgreSQL
+
+npm run db:push
+  - Apply Prisma schema to database
+
+npm run db:seed
+  - Demo company, manager, admin, employee, NFC URL, sample pings
+
+npm run verify:core
+  - Test geofence + NFC crypto without database
+
+npm run verify:env
+  - Check .env has required variables
+
+npm run load-test
+  - 50 concurrent tap requests (dev server must be running)
+
+npm run clean
+  - Delete .next and cache only
+
+
+================================================================================
+16. OTHER DOCUMENTATION FILES
+================================================================================
+
+README.md       — Quick start, login credentials, API tables
+PHASES.md       — Which phase is done
+DEPLOYMENT.md   — Vercel + Railway production steps
+TESTING.md      — QA checklist before go-live
+
+
+================================================================================
+17. COMMON PROBLEMS AND FIXES
+================================================================================
+
+"Cannot find module './XX.js'" or unstyled HTML (Times New Roman, broken layout)
+  CAUSE: Corrupted .next build cache or two dev servers running
+  FIX: Ctrl+C, then npm run dev, hard refresh Cmd+Shift+R
+
+"Missing NFC token" on /tap
+  CAUSE: Opened /tap without ?t=... in URL
+  FIX: Use full nfcTapUrl from npm run db:seed output
+
+"Invalid email or password"
+  FIX: npm run db:seed
+
+"Environment variable not found: DATABASE_URL"
+  FIX: cp .env.example .env, npm run db:up, npm run db:push
+
+"Missing required error components, refreshing..."
+  FIX: error.tsx files added; restart npm run dev
+
+Database connection failed on /api/health
+  FIX: npm run db:up (Docker PostgreSQL must be running)
+
+
+================================================================================
+18. HOW TO LEARN AND EXTEND THE CODE
+================================================================================
+
+RECOMMENDED LEARNING ORDER:
+
+  1. Read prisma/schema.prisma — understand the data model
+  2. Read src/lib/nfc.ts + src/lib/geofence.ts — core security + location
+  3. Read src/lib/attendance.ts — main business flow
+  4. Read src/app/api/v1/attendance/tap/route.ts — thin API wrapper
+  5. Read src/components/TapFlow.tsx — what employee sees
+  6. Read src/lib/auth-session.ts + middleware.ts — manager login
+  7. Read src/lib/dashboard.ts + LiveMap.tsx — manager view
+  8. Explore admin components
+
+TO ADD A NEW API ENDPOINT:
+  - Create src/app/api/v1/your-path/route.ts
+  - Put logic in src/lib/your-module.ts
+  - Use requireSession() or requireAdminSession() for auth
+
+TO ADD A NEW DASHBOARD PAGE:
+  - Create src/app/dashboard/your-page/page.tsx
+  - Add link in DashboardNav.tsx
+  - Page is auto-protected by dashboard/layout.tsx
+
+FUTURE FEATURES (from original spec, not built yet):
+  - Phase 2+: WhatsApp alerts, offline mode, outlet-level check-in
+  - Phase 3: AI daily reports
+  - Phase 4: HR/payroll integration (SAP, Zoho, etc.)
+
+DEMO LOGINS (after seed):
+  Manager: manager@fieldtrack.demo / manager123
+  Admin:   admin@fieldtrack.demo / admin123
+
+
+================================================================================
+END OF GUIDE
+================================================================================
+
+For questions while reading code: start from the user action (tap, login, map),
+find the page component, follow the fetch() to the API route, then open the
+lib/ function it calls. That is the full path of every feature.
+
+================================================================================

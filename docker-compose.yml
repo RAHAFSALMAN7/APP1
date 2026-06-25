@@ -1,0 +1,127 @@
+# Production: PostgreSQL + credential sync + schema/seed + Next.js app
+#
+# Deploy:
+#   docker compose up -d --build
+#
+# If Postgres password was changed after first deploy (auth errors in logs):
+#   docker compose up -d db-credential-sync
+#   docker compose up -d --build
+#
+# Nuclear reset (deletes all DB data):
+#   docker compose --profile reset-db down -v
+#   docker compose up -d --build
+
+x-db-credentials: &db-credentials
+  POSTGRES_USER: ${POSTGRES_USER:-postgres}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+  POSTGRES_DB: ${POSTGRES_DB:-fieldtrack}
+  # Always use Docker network hostname "postgres" — never localhost from .env
+  DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-fieldtrack}?schema=public
+
+x-app-secrets: &app-secrets
+  NFC_SECRET_KEY: ${NFC_SECRET_KEY:-change-me-nfc-secret-key-min-32-chars-long}
+  JWT_SECRET: ${JWT_SECRET:-change-me-jwt-secret-key-min-32-chars-long}
+  JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-8h}
+  MANAGER_EMAIL: ${MANAGER_EMAIL:-manager@fieldtrack.demo}
+  MANAGER_PASSWORD: ${MANAGER_PASSWORD:-manager123}
+  ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@fieldtrack.demo}
+  ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin123}
+  SUPER_ADMIN_EMAIL: ${SUPER_ADMIN_EMAIL:-platform@fieldtrack.demo}
+  SUPER_ADMIN_PASSWORD: ${SUPER_ADMIN_PASSWORD:-platform123}
+
+include:
+  - path: docker-compose.postgres.yml
+
+services:
+  # Aligns DB password with POSTGRES_PASSWORD (fixes "password authentication failed")
+  db-credential-sync:
+    image: docker:27-cli
+    container_name: fieldtrack-db-credential-sync
+    restart: "no"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-fieldtrack}
+      DB_CONTAINER: fieldtrack-db
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        echo "FieldTrack: waiting for PostgreSQL container..."
+        for i in 1 2 3 4 5 6 7 8 9 10 15 20 25 30; do
+          docker inspect "$$DB_CONTAINER" >/dev/null 2>&1 && break
+          sleep 1
+        done
+        echo "FieldTrack: setting PostgreSQL password to POSTGRES_PASSWORD..."
+        docker exec "$$DB_CONTAINER" psql -U "$$POSTGRES_USER" -d postgres -v ON_ERROR_STOP=1 \
+          -c "ALTER USER \"$$POSTGRES_USER\" WITH PASSWORD '$$POSTGRES_PASSWORD';"
+        docker exec -e PGPASSWORD="$$POSTGRES_PASSWORD" "$$DB_CONTAINER" \
+          psql -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -c "SELECT 1" >/dev/null
+        echo "FieldTrack: PostgreSQL credentials OK"
+    depends_on:
+      postgres:
+        condition: service_started
+
+  db-init:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: setup
+    container_name: fieldtrack-db-init
+    restart: "no"
+    environment:
+      <<: [*db-credentials, *app-secrets]
+    command: ["sh", "/app/scripts/docker-db-init.sh"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      db-credential-sync:
+        condition: service_completed_successfully
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runner
+    container_name: fieldtrack-app
+    restart: unless-stopped
+    ports:
+      - "${APP_HOST_PORT:-3000}:3000"
+    environment:
+      <<: [*db-credentials, *app-secrets]
+      NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://localhost:3000}
+      NEXT_PUBLIC_MAP_TILE_URL: ${NEXT_PUBLIC_MAP_TILE_URL:-https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      db-init:
+        condition: service_completed_successfully
+
+  db-setup:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: setup
+    container_name: fieldtrack-db-setup
+    restart: "no"
+    command: ["sh", "-c", "npx prisma db push --skip-generate && npx tsx prisma/seed.ts"]
+    environment:
+      <<: [*db-credentials, *app-secrets]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      db-credential-sync:
+        condition: service_completed_successfully
+    profiles:
+      - setup
+
+  # Wipe PostgreSQL volume when credentials are unrecoverable:
+  #   docker compose --profile reset-db down -v && docker compose up -d --build
+  db-volume-reset:
+    image: alpine:3.20
+    profiles: [reset-db]
+    volumes:
+      - fieldtrack_pgdata:/data
+    command: ["sh", "-c", "rm -rf /data/* 2>/dev/null; echo FieldTrack volume cleared"]

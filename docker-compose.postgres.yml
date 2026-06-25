@@ -1,0 +1,30 @@
+# Shared PostgreSQL (included by production and dev compose files)
+# Password is set on first volume init from POSTGRES_PASSWORD below.
+# All app services must use the same value via x-db-credentials in docker-compose.yml.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: fieldtrack-db
+    restart: unless-stopped
+    ports:
+      - "${POSTGRES_HOST_PORT:-5432}:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-fieldtrack}
+    volumes:
+      - fieldtrack_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\" && PGPASSWORD=\"$$POSTGRES_PASSWORD\" psql -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\" -c 'SELECT 1' >/dev/null",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+
+volumes:
+  fieldtrack_pgdata:

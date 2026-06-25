@@ -1,0 +1,108 @@
+# Development: PostgreSQL + credential sync + hot-reload Next.js
+#   npm run docker:dev
+
+x-db-credentials: &db-credentials
+  POSTGRES_USER: ${POSTGRES_USER:-postgres}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+  POSTGRES_DB: ${POSTGRES_DB:-fieldtrack}
+  DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-fieldtrack}?schema=public
+
+x-app-secrets: &app-secrets
+  NFC_SECRET_KEY: ${NFC_SECRET_KEY:-change-me-nfc-secret-key-min-32-chars-long}
+  JWT_SECRET: ${JWT_SECRET:-change-me-jwt-secret-key-min-32-chars-long}
+  MANAGER_EMAIL: ${MANAGER_EMAIL:-manager@fieldtrack.demo}
+  MANAGER_PASSWORD: ${MANAGER_PASSWORD:-manager123}
+  ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@fieldtrack.demo}
+  ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin123}
+  SUPER_ADMIN_EMAIL: ${SUPER_ADMIN_EMAIL:-platform@fieldtrack.demo}
+  SUPER_ADMIN_PASSWORD: ${SUPER_ADMIN_PASSWORD:-platform123}
+
+include:
+  - path: docker-compose.postgres.yml
+
+services:
+  db-credential-sync:
+    image: docker:27-cli
+    container_name: fieldtrack-db-credential-sync
+    restart: "no"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-fieldtrack}
+      DB_CONTAINER: fieldtrack-db
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        for i in 1 2 3 4 5 6 7 8 9 10 15 20 25 30; do
+          docker inspect "$$DB_CONTAINER" >/dev/null 2>&1 && break
+          sleep 1
+        done
+        docker exec "$$DB_CONTAINER" psql -U "$$POSTGRES_USER" -d postgres -v ON_ERROR_STOP=1 \
+          -c "ALTER USER \"$$POSTGRES_USER\" WITH PASSWORD '$$POSTGRES_PASSWORD';"
+        docker exec -e PGPASSWORD="$$POSTGRES_PASSWORD" "$$DB_CONTAINER" \
+          psql -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -c "SELECT 1" >/dev/null
+        echo "FieldTrack: PostgreSQL credentials OK"
+    depends_on:
+      postgres:
+        condition: service_started
+
+  db-init:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: setup
+    container_name: fieldtrack-db-init
+    restart: "no"
+    environment:
+      <<: [*db-credentials, *app-secrets]
+    command: ["sh", "/app/scripts/docker-db-init.sh"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      db-credential-sync:
+        condition: service_completed_successfully
+
+  app-dev:
+    image: node:20-alpine
+    container_name: fieldtrack-app-dev
+    working_dir: /app
+    command: sh -c "apk add --no-cache openssl libc6-compat && npm install && npx prisma generate && npm run dev:webpack -- -H 0.0.0.0"
+    ports:
+      - "3000:3000"
+    environment:
+      <<: [*db-credentials, *app-secrets]
+      WATCHPACK_POLLING: "true"
+      CHOKIDAR_USEPOLLING: "true"
+    volumes:
+      - .:/app
+      - fieldtrack_node_modules:/app/node_modules
+      - fieldtrack_next_cache:/app/.next
+    depends_on:
+      postgres:
+        condition: service_healthy
+      db-init:
+        condition: service_completed_successfully
+
+  db-setup:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: setup
+    restart: "no"
+    command: ["sh", "-c", "npx prisma db push --skip-generate && npx tsx prisma/seed.ts"]
+    environment:
+      <<: [*db-credentials, *app-secrets]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      db-credential-sync:
+        condition: service_completed_successfully
+    profiles:
+      - setup
+
+volumes:
+  fieldtrack_node_modules:
+  fieldtrack_next_cache:
